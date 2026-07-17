@@ -1,0 +1,1 @@
+export type NpcTier = 'major' | 'minor' | 'secondary'
