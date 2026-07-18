@@ -5,8 +5,11 @@ import { json, Router } from "express";
 import { initialize_world_file_tree, create_npc_files, update_npc_files } from "../modules/init_file_tree";
 import { NpcError } from "../classes/NpcError";
 import { UpdateNpcParams } from "../interfaces/UpdateNpcParams";
-import { create_location, list_locations, list_npcs } from "../modules/NPC_CRUD";
+import { create_location, delete_location, list_locations, list_npcs } from "../modules/NPC_CRUD";
 import { WorldLocation } from "../interfaces/WorldLocation";
+import { aggregate_npc_context } from "../modules/retrieval/aggregate_npc_context";
+import { observe_exchange } from "../modules/observe_exchange";
+import { next_job, complete_job } from "../modules/job_queue";
 
 export const npcRouter = Router(); // Sub-router for the npc engine
 npcRouter.use(json())
@@ -123,5 +126,78 @@ npcRouter.post("/worlds/:worldId/locations", async (req, res) => {
 
 // Delete a location
 npcRouter.delete("/worlds/:worldId/locations", async (req, res) => {
+    try {
+        if (!req.body.id) return res.status(400)
+        await delete_location(req.user!.directories.root, req.params.worldId, req.body.id);
+        res.status(200).send({status: 'ok', message: 'location deleted successfully'})
+    } catch (err: any) {
+        return res.status(500)
+    }
     
+})
+
+
+// Receive the text from the interceptor and aggregate, per triggered NPC, its top-k relevant memories + state
+npcRouter.post("/retrieve", async (req, res) =>{
+    if (req.user?.directories.root == null) return res.status(500).json({error: "couldn't find user root directory"})
+    const { worldId, npcIds, query } = req.body ?? {};
+    if (typeof worldId !== 'string' || !Array.isArray(npcIds) || typeof query !== 'string')
+        return res.status(400).json({error: "Missing fields: worldId, npcIds, query"});
+    try {
+        const results = await aggregate_npc_context(req.user.directories.root, worldId, npcIds, query);
+        // Memories are the NPC agent's private context — ST's main LLM only sees observable presence,
+        // otherwise it hallucinates the NPC's memories as things the player knows.
+        res.json({results: results.map(({memories, ...presence}) => presence)});
+    } catch (err: any) {
+        if (err instanceof NpcError) return res.status(400).json({error: err.message});
+        console.error('[NPC ENGINE BACKEND]', err);
+        res.status(500).json({error: 'Failed to retrieve NPC context'});
+    }
+})
+
+// Turn a finished exchange into a perception job: the client executor will judge which triggered
+// NPCs perceived it, and the job applier writes their observations. Returns {job: null} if no
+// npcId resolves to a real agent.
+npcRouter.post("/observe", async (req, res) =>{
+    if (req.user?.directories.root == null) return res.status(500).json({error: "couldn't find user root directory"})
+    const { worldId, npcIds, userMessage, botMessage } = req.body ?? {};
+    if (typeof worldId !== 'string' || !Array.isArray(npcIds) || typeof userMessage !== 'string')
+        return res.status(400).json({error: "Missing fields: worldId, npcIds, userMessage"});
+    try {
+        const job = await observe_exchange(req.user.directories.root, worldId, npcIds, userMessage, botMessage ?? '');
+        res.json({job});
+    } catch (err: any) {
+        if (err instanceof NpcError) return res.status(400).json({error: err.message});
+        console.error('[NPC ENGINE BACKEND]', err);
+        res.status(500).json({error: 'Failed to record observations'});
+    }
+})
+
+// Lease the next pending job for the client executor. Returns {job: null} when the queue is drained.
+npcRouter.get("/worlds/:worldId/jobs/next", async (req, res) => {
+    if (req.user?.directories.root == null) return res.status(500).json({error: "couldn't find user root directory"})
+    try {
+        const job = await next_job(req.user.directories.root, req.params.worldId);
+        res.json({job});
+    } catch (err: any) {
+        if (err instanceof NpcError) return res.status(400).json({error: err.message});
+        console.error('[NPC ENGINE BACKEND]', err);
+        res.status(500).json({error: 'Failed to lease job'});
+    }
+})
+
+// Receive a job result from the client executor. ok:false re-queues until the attempt cap.
+npcRouter.post("/worlds/:worldId/jobs/:id/result", async (req, res) => {
+    if (req.user?.directories.root == null) return res.status(500).json({error: "couldn't find user root directory"})
+    const { ok, result, error } = req.body ?? {};
+    if (typeof ok !== 'boolean') return res.status(400).json({error: "Missing fields: ok"});
+    try {
+        const job = await complete_job(req.user.directories.root, req.params.worldId, req.params.id, ok, result, error);
+        if (!job) return res.status(404).json({error: 'Unknown or already finished job'});
+        res.json({job});
+    } catch (err: any) {
+        if (err instanceof NpcError) return res.status(400).json({error: err.message});
+        console.error('[NPC ENGINE BACKEND]', err);
+        res.status(500).json({error: 'Failed to apply job result'});
+    }
 })

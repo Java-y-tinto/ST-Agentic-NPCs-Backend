@@ -5,6 +5,7 @@ import { readdir, writeFile } from "fs/promises";
 import { readFile } from "fs/promises";
 import { WorldLocation } from "../interfaces/WorldLocation";
 import { open } from "fs/promises";
+import { error } from "console";
 
 export async function list_npcs(rootDirectory: string, worldId: string): Promise<NpcRecord[]> {
     assertSlugs(worldId);
@@ -23,9 +24,11 @@ export async function list_npcs(rootDirectory: string, worldId: string): Promise
         try {
             const card = JSON.parse(await readFile(join(dir, 'card.json'), 'utf-8'));
             let location: string | null = null;
+            let stats: Record<string, unknown> = {};
             try {
                 const state = JSON.parse(await readFile(join(dir, 'state.json'), 'utf-8'));
                 location = state.location ?? null;
+                stats = state.stats ?? {};
             } catch { /* this way, an illegible state doesn't break the rest of the list. Location becomes null. */ }
 
             return {
@@ -36,6 +39,7 @@ export async function list_npcs(rootDirectory: string, worldId: string): Promise
                 backstory: card.immutable?.backstory ?? '',
                 triggers: card.triggers ?? [],
                 location,
+                stats,
             } as NpcRecord;
         } catch {
             return null; // corrupt or illegible card. Skipped.
@@ -93,4 +97,28 @@ export async function create_location(rootDirectory:string, worldId: string, loc
         
 
         console.log(`[NPC ENGINE BACKEND] Location ${location.name} added to world ${worldId} successfully`);
+}
+
+// Delete a location inside a world
+export async function delete_location(rootDirectory: string, worldId: string, locationId: string) {
+    assertSlugs(worldId)
+    const worldPath = join(rootDirectory, 'npc-engine', 'worlds', worldId, 'world.json');
+
+    // Read and parse world info
+    const world = JSON.parse(await readFile(worldPath, 'utf-8'));
+    const exists = world.locations.some((loc: WorldLocation) => loc.id === locationId)
+
+    if (!exists) {
+        throw error;
+    }
+
+    // Let's just create a new object *without* the input id in it and save that one.
+    world.locations = world.locations.filter((loc: WorldLocation) => loc.id !== locationId);
+
+    // Write the changes to disk
+    await writeFile(worldPath, JSON.stringify(world, null, 2), 'utf-8')
+
+    console.log(`[NPC ENGINE BACKEND] LOCATION ${locationId} OF WORLD ${worldId} HAS BEEN DELETED`)
+
+
 }

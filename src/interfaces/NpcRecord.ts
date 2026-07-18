@@ -6,4 +6,5 @@ export interface NpcRecord {
     backstory: string; 
     location: string | null;
     triggers: string[];
+    stats: Record<string, unknown>;
 }
