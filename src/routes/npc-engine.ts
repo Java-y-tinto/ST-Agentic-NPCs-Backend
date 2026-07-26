@@ -10,6 +10,9 @@ import { WorldLocation } from "../interfaces/WorldLocation";
 import { aggregate_npc_context } from "../modules/retrieval/aggregate_npc_context";
 import { observe_exchange } from "../modules/observe_exchange";
 import { next_job, complete_job } from "../modules/job_queue";
+import { parseAdvance, advance_world_time, read_world_time } from "../modules/util/game_time";
+import { read_agenda, update_agenda } from "../modules/agenda";
+import { check_catch_up } from "../modules/catch_up";
 
 export const npcRouter = Router(); // Sub-router for the npc engine
 npcRouter.use(json())
@@ -145,6 +148,9 @@ npcRouter.post("/retrieve", async (req, res) =>{
         return res.status(400).json({error: "Missing fields: worldId, npcIds, query"});
     try {
         const results = await aggregate_npc_context(req.user.directories.root, worldId, npcIds, query);
+        // Lazy catch-up (§6.2): being retrieved is "this NPC became relevant" — resolve overdue
+        // plan steps off the critical path, never blocking the player's generation.
+        check_catch_up(req.user.directories.root, worldId, npcIds).catch(err => console.error('[NPC ENGINE BACKEND]', err));
         // Memories are the NPC agent's private context — ST's main LLM only sees observable presence,
         // otherwise it hallucinates the NPC's memories as things the player knows.
         res.json({results: results.map(({memories, ...presence}) => presence)});
@@ -170,6 +176,65 @@ npcRouter.post("/observe", async (req, res) =>{
         if (err instanceof NpcError) return res.status(400).json({error: err.message});
         console.error('[NPC ENGINE BACKEND]', err);
         res.status(500).json({error: 'Failed to record observations'});
+    }
+})
+
+// Read the world clock. Runs on every generation of a managed chat (the extension puts the time
+// in the main LLM's context), so it never touches the queue or the file tree beyond one read.
+npcRouter.get("/worlds/:worldId/time", async (req, res) => {
+    if (req.user?.directories.root == null) return res.status(500).json({error: "couldn't find user root directory"})
+    try {
+        // An unscaffolded world reads as the default gt rather than 404 — a clock is never "missing".
+        res.json({time_gt: await read_world_time(req.user.directories.root, req.params.worldId)});
+    } catch (err: any) {
+        if (err instanceof NpcError) return res.status(400).json({error: err.message});
+        console.error('[NPC ENGINE BACKEND]', err);
+        res.status(500).json({error: 'Failed to read world time'});
+    }
+})
+
+// Advance the world clock: {amount: "2d 3h 45m" | minutes}. Catch-up stays lazy — overdue NPCs
+// resolve when the player next touches them via /retrieve.
+npcRouter.post("/worlds/:worldId/advance", async (req, res) => {
+    if (req.user?.directories.root == null) return res.status(500).json({error: "couldn't find user root directory"})
+    const minutes = parseAdvance(req.body?.amount);
+    if (minutes == null) return res.status(400).json({error: 'amount must be positive minutes or a "2d 3h 45m" string'});
+    try {
+        const time_gt = await advance_world_time(req.user.directories.root, req.params.worldId, minutes);
+        res.json({time_gt});
+    } catch (err: any) {
+        if (err instanceof NpcError) return res.status(400).json({error: err.message});
+        if (err?.code === 'ENOENT') return res.status(404).json({error: `World ${req.params.worldId} not initialized`});
+        console.error('[NPC ENGINE BACKEND]', err);
+        res.status(500).json({error: 'Failed to advance time'});
+    }
+})
+
+// Agenda: GET returns the raw markdown; PUT saves a player edit (goal changes trigger replanning)
+npcRouter.get("/worlds/:worldId/agents/:npcId/agenda", async (req, res) => {
+    if (req.user?.directories.root == null) return res.status(500).json({error: "couldn't find user root directory"})
+    try {
+        const content = await read_agenda(req.user.directories.root, req.params.worldId, req.params.npcId);
+        res.json({content});
+    } catch (err: any) {
+        if (err instanceof NpcError) return res.status(400).json({error: err.message});
+        if (err?.code === 'ENOENT') return res.status(404).json({error: `NPC ${req.params.npcId} not found in world ${req.params.worldId}`});
+        console.error('[NPC ENGINE BACKEND]', err);
+        res.status(500).json({error: 'Failed to read agenda'});
+    }
+})
+
+npcRouter.put("/worlds/:worldId/agents/:npcId/agenda", async (req, res) => {
+    if (req.user?.directories.root == null) return res.status(500).json({error: "couldn't find user root directory"})
+    if (typeof req.body?.content !== 'string') return res.status(400).json({error: "Missing fields: content"});
+    try {
+        await update_agenda(req.user.directories.root, req.params.worldId, req.params.npcId, req.body.content);
+        res.json({status: 'ok'});
+    } catch (err: any) {
+        if (err instanceof NpcError) return res.status(400).json({error: err.message});
+        if (err?.code === 'ENOENT') return res.status(404).json({error: `NPC ${req.params.npcId} not found in world ${req.params.worldId}`});
+        console.error('[NPC ENGINE BACKEND]', err);
+        res.status(500).json({error: 'Failed to update agenda'});
     }
 })
 

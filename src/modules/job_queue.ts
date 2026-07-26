@@ -146,6 +146,15 @@ export async function supersede_jobs(root: string, worldId: string, type: string
     return count;
 }
 
+// True when a pending or in-flight job of this type already matches — used to avoid enqueueing
+// duplicates (e.g. a second catch-up for the same NPC while one is leased).
+export async function has_active_job(root: string, worldId: string, type: string, matches: (job: Job) => boolean): Promise<boolean> {
+    const { q } = await load(root, worldId);
+    for (const j of q.values())
+        if ((j.status === 'pending' || j.status === 'leased') && j.type === type && matches(j)) return true;
+    return false;
+}
+
 // Test hook: forget in-memory state so the next call re-folds from disk, as a plugin restart would.
 export function _dropCache(): void {
     queues.clear();
