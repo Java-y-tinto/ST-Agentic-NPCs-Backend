@@ -3,6 +3,7 @@
 import { join } from 'path';
 import { readFile } from 'fs/promises';
 import { agentDir, assertSlugs } from '../util/slug_utils';
+import { gtToMinutes } from '../util/game_time';
 
 export interface RetrievedMemory {
     id: string;
@@ -22,11 +23,7 @@ export interface NpcContext {
 }
 
 // "d3 14:05" -> game hours elapsed since d1 00:00
-export function gameHours(gt: string): number {
-    const m = /^d(\d+)\s+(\d{1,2}):(\d{2})$/.exec(gt ?? '');
-    if (!m) return 0;
-    return (Number(m[1]) - 1) * 24 + Number(m[2]) + Number(m[3]) / 60;
-}
+export const gameHours = (gt: string): number => gtToMinutes(gt) / 60;
 
 const tokenize = (s: string): Set<string> => new Set(s.toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) ?? []);
 

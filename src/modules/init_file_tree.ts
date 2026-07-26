@@ -4,6 +4,7 @@ import { mkdir, writeFile, readFile } from "fs/promises"
 import { CreateNpcParams } from "../interfaces/CreateNpcParams"
 import { agentDir, assertSlugs } from "./util/slug_utils"
 import { UpdateNpcParams } from "../interfaces/UpdateNpcParams"
+import { agendaTemplate } from "./agenda"
 
 export async function initialize_world_file_tree(worldid:string, rootDirectory: string){
     // Create the key folders
@@ -61,7 +62,7 @@ export async function create_npc_files(params: CreateNpcParams): Promise<void> {
     await writeFile(path.join(dir, 'card.json'), JSON.stringify(cardJson, null, 2), { flag: 'wx' });
     await writeFile(path.join(dir, 'state.json'), JSON.stringify(stateJson, null, 2));
     await writeFile(path.join(dir, 'memories.jsonl'), ''); // No memories yet. Empty.
-    await writeFile(path.join(dir, 'agenda.md'), '');      // No agenda either. Also empty.
+    await writeFile(path.join(dir, 'agenda.md'), agendaTemplate(name ?? id)); // Goals empty until the player writes some
  
     console.log(`[NPC ENGINE BACKEND] NPC ${id} created in world ${worldId}.`);
 }
